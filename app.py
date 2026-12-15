@@ -107,7 +107,7 @@ with st.sidebar:
     llm_choice = st.selectbox(
         "LLM Generator Backend",
         options=["HuggingFace Hub (API)", "Local HuggingFace Model (CPU)"],
-        index=0,
+        index=1,
         help="Choose between Hugging Face Inference API or a local offline Seq2Seq model.",
     )
 
