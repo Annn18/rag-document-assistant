@@ -72,12 +72,16 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 
 if "vector_manager" not in st.session_state:
+    # The vector store lives in st.session_state, which Streamlit keeps per
+    # browser session, so each visitor gets their own index.
     st.session_state.vector_manager = VectorStoreManager()
-    # Attempt to load persistent index if available
-    try:
-        st.session_state.vector_manager.load_index()
-    except Exception:
-        pass
+    # Reuse a saved index only on local runs. Hosted deployments keep the index
+    # in memory so one visitor's documents are never visible to another.
+    if st.session_state.vector_manager.persist:
+        try:
+            st.session_state.vector_manager.load_index()
+        except Exception:
+            pass
 
 if "rag_pipeline" not in st.session_state:
     st.session_state.rag_pipeline = None
@@ -158,8 +162,10 @@ with st.sidebar:
 
                 with st.spinner(f"Generating Sentence-Transformer embeddings for {len(chunks)} chunks & building FAISS index..."):
                     st.session_state.vector_manager.create_vector_store(chunks)
-                    # Persist index
-                    st.session_state.vector_manager.save_index()
+                    # Persist the index on local runs only; hosted deployments
+                    # keep it in memory for this session.
+                    if st.session_state.vector_manager.persist:
+                        st.session_state.vector_manager.save_index()
                     st.session_state.processed_docs_info = docs_summary
 
                 # Invalidate existing pipeline so it re-initializes with new vectorstore
