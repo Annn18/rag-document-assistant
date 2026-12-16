@@ -116,20 +116,26 @@ class RAGPipeline:
 
         return "\n\n---\n\n".join(context_parts)
 
-    @staticmethod
-    def is_actual_answer(text: str) -> bool:
-        """
-        True when the model wrote a sentence, not just a citation.
+    # Bare citation fragments such as "Doc: file.pdf", "Page: 2" or "Slide 3".
+    _CITATION_FRAGMENT = re.compile(
+        r"(?i)\b(?:doc|document|source|file|page|slide)s?\b\s*[:#]?\s*[^\s,;|]*"
+    )
 
-        Strips bracketed citations and punctuation, then asks for at least a few
-        words of real text, so a reply like "[Doc: file.pdf | Page: 2]" counts as
-        no answer at all.
+    @classmethod
+    def is_actual_answer(cls, text: str) -> bool:
+        """
+        True when the model wrote an answer, not just a citation.
+
+        Short answers are normal for this model ("ORBIT-7742.", "12 weeks."), so
+        anything with real content counts. A reply that is only a citation, such
+        as "[Doc: file.pdf | Page: 2]", has nothing left once the citation is
+        removed and is treated as no answer.
         """
         if not text:
             return False
         without_citations = re.sub(r"\[[^\]]*\]", " ", text)
-        words = re.findall(r"[A-Za-z]{2,}", without_citations)
-        return len(words) >= 3
+        without_citations = cls._CITATION_FRAGMENT.sub(" ", without_citations)
+        return bool(re.search(r"[A-Za-z0-9]{2,}", without_citations))
 
     def _not_found(self, query: str) -> Dict[str, Any]:
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "query": query}
