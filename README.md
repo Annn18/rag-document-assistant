@@ -1,8 +1,10 @@
 # 📚 RAG Document Q&A Assistant
 
+**Live app:** https://annn18-rag-document-assistant-app-8lskac.streamlit.app/
+
 A production-grade, modular **Retrieval-Augmented Generation (RAG)** Document Q&A Assistant built with **Python**, **LangChain**, **FAISS**, **Sentence-Transformers**, **HuggingFace**, and **Streamlit**.
 
-The assistant allows users to upload multi-format documents (**PDF**, **DOCX**, **PPTX**) and ask natural-language questions about their contents. Relevant passages are retrieved using dense semantic vector search, and an LLM synthesizes accurate answers grounded strictly in the retrieved context with **verified document and page/slide citations**.
+The assistant allows users to upload multi-format documents (**PDF**, **DOCX**, **PPTX**) and ask natural-language questions about their contents. Relevant passages are retrieved using dense semantic vector search, and an LLM answers from the retrieved context, with the source document and the page or slide it came from listed in a citations panel under each answer.
 
 ---
 
@@ -14,11 +16,11 @@ The assistant allows users to upload multi-format documents (**PDF**, **DOCX**, 
   - **PPTX**: Slide-by-slide text and table extraction mapping citations to specific slide numbers using `python-pptx`.
 - **Intelligent Text Chunking**: Recursive character chunking (`RecursiveCharacterTextSplitter`) with configurable chunk size and overlap, propagating source file and page metadata to every chunk.
 - **Dense Vector Search**: Generates 384-dimensional dense semantic embeddings using `sentence-transformers/all-MiniLM-L6-v2` and indexes them into **FAISS** for fast similarity retrieval.
-- **Persistent Vector Storage**: Automatically saves and reloads FAISS indexes (`index.faiss` and `index.pkl`) on disk.
+- **Vector Storage**: Builds the FAISS index in memory for each browser session, so a visitor only ever queries the documents they uploaded. Local runs can also save and reload the index on disk (`index.faiss` and `index.pkl`); hosted deployments never write it.
 - **Flexible LLM Generation**:
   - **Local HuggingFace Model (Offline / CPU)**: Runs lightweight seq2seq models (e.g. `google/flan-t5-base`) locally on CPU without requiring an API key.
   - **HuggingFace Hub (API)**: Connects to high-performance inference endpoints (e.g. `mistralai/Mistral-7B-Instruct-v0.2`, `meta-llama/Llama-3-8B-Instruct`).
-- **Verified Source Citations**: Every generated answer provides citation badges indicating the source document name, page/slide number, match distance, and relevant text excerpts.
+- **Source Citations**: Every answer comes with a citations panel showing the source document name, page/slide number, match distance, and the retrieved text excerpt. The page or slide number appears in that panel; the answer text itself does not carry inline citation markers.
 - **Interactive Streamlit Web Interface**: Complete with drag-and-drop document upload, real-time chunking & indexing metrics, chat interface, and citation inspectors.
 
 ---
@@ -39,9 +41,10 @@ rag-document-assistant/
 │   ├── vector_store.py       # Sentence-Transformers embeddings & FAISS index manager
 │   └── rag_pipeline.py       # LangChain retrieval chain, prompt template & citations
 ├── tests/
-│   ├── __init__.py
 │   └── test_pipeline.py      # Automated tests for loader, chunker, vector store, and search
-└── data/                     # Vector store and uploads directory (created automatically)
+└── data/                     # Created automatically at runtime
+    ├── uploads/              # Incoming document uploads
+    └── vectorstore/          # Saved FAISS index (local runs only)
 ```
 
 ---
@@ -50,12 +53,13 @@ rag-document-assistant/
 
 ### Prerequisites
 
-- **Python 3.10+** (Tested and compatible with Python 3.10 – 3.14 on Windows, Linux, and macOS)
+- **Python 3.10 – 3.12** (`faiss-cpu==1.8.0` publishes wheels only up to cp312, so 3.13 and newer will not install cleanly)
 - `pip` package manager
 
-### 1. Clone or Navigate to the Project
+### 1. Clone the Project
 
 ```bash
+git clone https://github.com/Annn18/rag-document-assistant.git
 cd "rag-document-assistant"
 ```
 
@@ -104,6 +108,15 @@ streamlit run app.py
 ```
 
 The application will open in your default browser at `http://localhost:8501`.
+
+### Hosted deployment (Streamlit Community Cloud)
+
+The public app runs at https://annn18-rag-document-assistant-app-8lskac.streamlit.app/. Two things to expect when you try it:
+
+- The default backend is the **local CPU model** (`google/flan-t5-base`), so an answer takes roughly **20-30 seconds** on the free tier. Switching the sidebar to **HuggingFace Hub (API)** with your own token is much faster.
+- The free tier **sleeps the app when it is idle**, so the first visit after a quiet spell waits for it to wake up.
+
+The vector index is built in memory for each browser session, so every visitor only sees the documents they uploaded themselves; nothing is written to the server's disk.
 
 ---
 
