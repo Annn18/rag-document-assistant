@@ -3,17 +3,28 @@ from typing import List, Optional, Tuple, Union
 from langchain_core.documents import Document
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
-from src.config import DEFAULT_EMBEDDING_MODEL, DEFAULT_TOP_K, STORAGE_DIR
+from src.config import DEFAULT_EMBEDDING_MODEL, DEFAULT_TOP_K, PERSIST_VECTOR_STORE, STORAGE_DIR
 
 class VectorStoreManager:
     """
     Manages Sentence-Transformers embedding generation and FAISS vector storage,
     including indexing, persistence, and similarity retrieval.
+
+    Persistence is opt-in. When ``persist`` is False the index exists only in
+    memory, so a hosted deployment never loads or writes index.faiss /
+    index.pkl on the server and one visitor's documents stay in their own
+    session.
     """
 
-    def __init__(self, model_name: str = DEFAULT_EMBEDDING_MODEL, storage_dir: Union[str, Path] = STORAGE_DIR):
+    def __init__(
+        self,
+        model_name: str = DEFAULT_EMBEDDING_MODEL,
+        storage_dir: Union[str, Path] = STORAGE_DIR,
+        persist: Optional[bool] = None,
+    ):
         self.model_name = model_name
         self.storage_dir = Path(storage_dir)
+        self.persist = PERSIST_VECTOR_STORE if persist is None else persist
         self.embeddings = HuggingFaceEmbeddings(
             model_name=self.model_name,
             model_kwargs={"device": "cpu"},
@@ -38,16 +49,23 @@ class VectorStoreManager:
         else:
             self.vector_store.add_documents(chunks)
 
-    def save_index(self, folder_path: Optional[Union[str, Path]] = None):
-        """Persists the FAISS index to disk."""
+    def save_index(self, folder_path: Optional[Union[str, Path]] = None) -> bool:
+        """Persists the FAISS index to disk (local runs only). Returns True if written."""
+        if not self.persist:
+            # In-memory mode: nothing is written to the server's filesystem.
+            return False
         target_dir = Path(folder_path) if folder_path else self.storage_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         if self.vector_store is None:
             raise ValueError("No active vector store to persist.")
         self.vector_store.save_local(str(target_dir))
+        return True
 
     def load_index(self, folder_path: Optional[Union[str, Path]] = None) -> bool:
-        """Loads a previously saved FAISS index from disk."""
+        """Loads a saved FAISS index from disk (local runs only). Returns True if loaded."""
+        if not self.persist:
+            # In-memory mode: never read an index left behind by another session.
+            return False
         target_dir = Path(folder_path) if folder_path else self.storage_dir
         index_file = target_dir / "index.faiss"
         if not index_file.exists():
