@@ -1,18 +1,23 @@
+import re
 from typing import Any, Dict, List, Optional
 from langchain_core.documents import Document
 from langchain_core.prompts import PromptTemplate
-from src.config import DEFAULT_HF_ENDPOINT_MODEL, DEFAULT_LOCAL_LLM, DEFAULT_TOP_K, HF_API_TOKEN
+from src.config import DEFAULT_HF_ENDPOINT_MODEL, DEFAULT_LOCAL_LLM, DEFAULT_MAX_DISTANCE, DEFAULT_TOP_K, HF_API_TOKEN
 from src.vector_store import VectorStoreManager
 
-# Prompt instructing the LLM to ground its answer strictly on context and cite sources
+# Prompt instructing the LLM to ground its answer strictly on context and cite sources.
+# The citation example is static on purpose: filling it with the top hit's own
+# metadata made the model echo a bare citation back as if it were an answer.
 QA_PROMPT_TEMPLATE = """You are a helpful and accurate document Q&A assistant.
 Use ONLY the provided context below to answer the user's question.
-If the answer is not contained in the context, state: "I cannot find the answer to this question in the uploaded documents."
+If the answer is not contained in the context, state: "I could not find the answer in the uploaded documents."
 
 Guidelines:
 1. Base your answer solely on the provided context. Do NOT make up information.
-2. For each key point, cite the document and page/slide number in brackets, for example: [Doc: {sample_doc}, Page: {sample_page}].
-3. Be clear, concise, and structured.
+2. Answer the question in a short sentence or a few bullet points.
+3. After each key point, add the source file name and page/slide number in brackets, copying them exactly from the [Source: ...] header of the passage you used, for example: [quarterly-report.pdf, Page 3].
+4. Never reply with only a citation. If the context does not contain the answer, say so in a sentence.
+5. Be clear and concise.
 
 Context:
 {context}
@@ -20,6 +25,8 @@ Context:
 Question: {question}
 
 Helpful Answer:"""
+
+NOT_FOUND_ANSWER = "I could not find the answer in the uploaded documents."
 
 
 class RAGPipeline:
@@ -35,12 +42,14 @@ class RAGPipeline:
         hf_api_token: Optional[str] = None,
         model_name: Optional[str] = None,
         top_k: int = DEFAULT_TOP_K,
+        max_distance: float = DEFAULT_MAX_DISTANCE,
     ):
         self.vector_store_manager = vector_store_manager
         self.llm_type = llm_type
         self.hf_api_token = hf_api_token or HF_API_TOKEN
         self.model_name = model_name
         self.top_k = top_k
+        self.max_distance = max_distance
         self.llm = None
         self._initialize_llm()
 
@@ -107,13 +116,32 @@ class RAGPipeline:
 
         return "\n\n---\n\n".join(context_parts)
 
+    @staticmethod
+    def is_actual_answer(text: str) -> bool:
+        """
+        True when the model wrote a sentence, not just a citation.
+
+        Strips bracketed citations and punctuation, then asks for at least a few
+        words of real text, so a reply like "[Doc: file.pdf | Page: 2]" counts as
+        no answer at all.
+        """
+        if not text:
+            return False
+        without_citations = re.sub(r"\[[^\]]*\]", " ", text)
+        words = re.findall(r"[A-Za-z]{2,}", without_citations)
+        return len(words) >= 3
+
+    def _not_found(self, query: str) -> Dict[str, Any]:
+        return {"answer": NOT_FOUND_ANSWER, "sources": [], "query": query}
+
     def answer_query(self, query: str, top_k: Optional[int] = None) -> Dict[str, Any]:
         """
         Executes the RAG pipeline:
         1. Retrieves top_k similar chunks from FAISS.
-        2. Formats retrieved chunks with citation metadata.
-        3. Prompts LLM to synthesize answer with citations.
-        4. Returns answer and structured citations list.
+        2. Drops chunks that are too far away to be relevant.
+        3. Formats retrieved chunks with citation metadata.
+        4. Prompts LLM to synthesize answer with citations.
+        5. Returns answer and structured citations list.
         """
         k = top_k or self.top_k
         docs_and_scores = self.vector_store_manager.similarity_search_with_score(query, k=k)
@@ -125,8 +153,15 @@ class RAGPipeline:
                 "query": query,
             }
 
-        docs = [item[0] for item in docs_and_scores]
-        scores = [item[1] for item in docs_and_scores]
+        # Retrieval always returns k nearest chunks, relevant or not. Anything
+        # beyond the distance threshold is noise, so treat it as "not found"
+        # rather than handing it to the model as if it were the answer.
+        relevant = [(doc, score) for doc, score in docs_and_scores if float(score) <= self.max_distance]
+        if not relevant:
+            return self._not_found(query)
+
+        docs = [item[0] for item in relevant]
+        scores = [item[1] for item in relevant]
 
         # Prepare context
         context_text = self.format_context(docs)
@@ -134,15 +169,11 @@ class RAGPipeline:
         # Build prompt
         prompt = PromptTemplate(
             template=QA_PROMPT_TEMPLATE,
-            input_variables=["context", "question", "sample_doc", "sample_page"],
+            input_variables=["context", "question"],
         )
-        sample_doc = docs[0].metadata.get("source", "file.pdf")
-        sample_page = docs[0].metadata.get("page", 1)
         formatted_prompt = prompt.format(
             context=context_text,
             question=query,
-            sample_doc=sample_doc,
-            sample_page=sample_page,
         )
 
         # Generate answer from LLM
@@ -163,6 +194,10 @@ class RAGPipeline:
                     f"⚠️ **Error during LLM generation**: {str(e)}\n\n"
                     "The retrieved document passages are available below for reference."
                 )
+
+        # A citation with no sentence is not an answer.
+        if not self.is_actual_answer(answer_text):
+            return self._not_found(query)
 
         # Build structured sources for UI citation cards
         sources: List[Dict[str, Any]] = []
